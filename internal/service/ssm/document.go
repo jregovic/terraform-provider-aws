@@ -285,7 +285,7 @@ func resourceDocumentCreate(ctx context.Context, d *schema.ResourceData, meta an
 
 	d.SetId(aws.ToString(output.DocumentDescription.Name))
 
-	if v, ok := d.GetOk(names.AttrPermissions); ok && len(v.(map[string]any)) > 0 {
+	if v, ok := d.GetOk(names.AttrPermissions); ok && len(v.(map[string]any)) > 0 && !strings.Contains(string(input.DocumentType), "ApprovalPolicy") {
 		tfMap := flex.ExpandStringValueMap(v.(map[string]any))
 
 		if v, ok := tfMap["account_ids"]; ok && v != "" {
@@ -366,7 +366,7 @@ func resourceDocumentRead(ctx context.Context, d *schema.ResourceData, meta any)
 		d.Set(names.AttrContent, output.Content)
 	}
 
-	{
+	if !strings.Contains(string(documentType), "ApprovalPolicy") {
 		input := &ssm.DescribeDocumentPermissionInput{
 			Name:           aws.String(d.Id()),
 			PermissionType: awstypes.DocumentPermissionTypeShare,
@@ -417,31 +417,33 @@ func resourceDocumentUpdate(ctx context.Context, d *schema.ResourceData, meta an
 			}
 		}
 
-		for chunk := range slices.Chunk(newAccountIDs.Difference(oldAccountIDs), documentPermissionsBatchLimit) {
-			input := &ssm.ModifyDocumentPermissionInput{
-				AccountIdsToAdd: chunk,
-				Name:            aws.String(d.Id()),
-				PermissionType:  awstypes.DocumentPermissionTypeShare,
+		if !strings.Contains(d.Get("document_type").(string), "ApprovalPolicy") {
+			for chunk := range slices.Chunk(newAccountIDs.Difference(oldAccountIDs), documentPermissionsBatchLimit) {
+				input := &ssm.ModifyDocumentPermissionInput{
+					AccountIdsToAdd: chunk,
+					Name:            aws.String(d.Id()),
+					PermissionType:  awstypes.DocumentPermissionTypeShare,
+				}
+
+				_, err := conn.ModifyDocumentPermission(ctx, input)
+
+				if err != nil {
+					return sdkdiag.AppendErrorf(diags, "modifying SSM Document (%s) permissions: %s", d.Id(), err)
+				}
 			}
 
-			_, err := conn.ModifyDocumentPermission(ctx, input)
+			for chunk := range slices.Chunk(oldAccountIDs.Difference(newAccountIDs), documentPermissionsBatchLimit) {
+				input := &ssm.ModifyDocumentPermissionInput{
+					AccountIdsToRemove: chunk,
+					Name:               aws.String(d.Id()),
+					PermissionType:     awstypes.DocumentPermissionTypeShare,
+				}
 
-			if err != nil {
-				return sdkdiag.AppendErrorf(diags, "modifying SSM Document (%s) permissions: %s", d.Id(), err)
-			}
-		}
+				_, err := conn.ModifyDocumentPermission(ctx, input)
 
-		for chunk := range slices.Chunk(oldAccountIDs.Difference(newAccountIDs), documentPermissionsBatchLimit) {
-			input := &ssm.ModifyDocumentPermissionInput{
-				AccountIdsToRemove: chunk,
-				Name:               aws.String(d.Id()),
-				PermissionType:     awstypes.DocumentPermissionTypeShare,
-			}
-
-			_, err := conn.ModifyDocumentPermission(ctx, input)
-
-			if err != nil {
-				return sdkdiag.AppendErrorf(diags, "modifying SSM Document (%s) permissions: %s", d.Id(), err)
+				if err != nil {
+					return sdkdiag.AppendErrorf(diags, "modifying SSM Document (%s) permissions: %s", d.Id(), err)
+				}
 			}
 		}
 	}
